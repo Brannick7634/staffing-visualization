@@ -2,7 +2,14 @@
 # Rebuilds api/_lib/signal/data/signal-snapshot.json from the Sunday pipeline and,
 # when the checkout is on master, commits ONLY that file and pushes (Vercel redeploys).
 # Never commits anything else; stops if other staged changes exist.
+# 2026-11-17: fail fast instead of hanging. On 2026-11-16 the push waited ~23 h on a hidden
+# "Connect to GitHub" sign-in window (no saved login); Task Scheduler's 1 h limit stopped this
+# script but not git, and nobody was told. Now git/GCM may never prompt, a stalled upload aborts
+# after 60 s, and every failure emails Andy through notify.ps1 (Ops Alerts -> Airtable email).
 $ErrorActionPreference = 'Stop'
+$env:GCM_INTERACTIVE = 'never'      # Git Credential Manager: fail instead of opening a sign-in window
+$env:GIT_TERMINAL_PROMPT = '0'      # git itself: never ask for a username/password
+$notify = 'C:\Users\andyb\OneDrive\Desktop\Email Sequnce Folder\MasterLeadsList\Airtable Set up\Tomorrow Land Set up\Claude Project\Updated Claude Docs\Workstation Docs\tools\notify.ps1'
 $repo = 'C:\Users\andyb\dev\staffing-visualization'
 $snap = 'api/_lib/signal/data/signal-snapshot.json'
 $logDir = Join-Path $repo 'logs'
@@ -43,11 +50,22 @@ try {
   $null = Invoke-Logged { git add -- $snap }
   $rc = Invoke-Logged { git commit -m ("Weekly pay snapshot {0:yyyy-MM-dd}" -f (Get-Date)) -- $snap }
   if ($rc -ne 0) { throw 'commit failed' }
-  $rc = Invoke-Logged { git push origin master }
+  $rc = Invoke-Logged { git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 push origin master }
   if ($rc -ne 0) { throw "push failed (exit $rc)" }
   Log 'pushed'
   exit 0
 } catch {
-  Log "ERROR: $_"
+  $err = "$_"
+  Log "ERROR: $err"
+  $hint = if ($err -match 'push failed') {
+    "The new numbers were saved on the PC but not uploaded, so the website still shows last week. " +
+    "Usually this means the GitHub sign-in saved on the PC is gone. Open a Claude session and say: " +
+    "'website upload needs GitHub sign-in'."
+  } else { "The website still shows last week's numbers. Open a Claude session and say: 'website weekly update failed'." }
+  try {
+    & $notify -Subject "Website weekly update failed ($err)" -Source 'site-snapshot' -NoOutlook `
+      -Body ("The Monday Staffing Signal website update did not finish.`r`n`r`nReason: $err`r`n`r`n$hint`r`n`r`nLog: $log")
+    Log 'alert sent'
+  } catch { Log "alert failed: $_" }
   exit 2
 }
